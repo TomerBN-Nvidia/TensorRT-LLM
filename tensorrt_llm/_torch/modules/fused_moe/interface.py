@@ -290,6 +290,12 @@ class MoE(nn.Module):
         )
 
     @property
+    def has_per_token_dynamic_scaling(self):
+        assert self._weights_created
+        return self.quant_config is not None and self.quant_config.layer_quant_mode.has_per_token_dynamic_scaling(
+        )
+
+    @property
     def has_deepseek_fp8_block_scales(self):
         assert self._weights_created
         return self.quant_config is not None and self.quant_config.layer_quant_mode.has_fp8_block_scales(

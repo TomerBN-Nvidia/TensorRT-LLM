@@ -157,6 +157,7 @@ class CutlassFusedMoE(MoE):
         self._weights_created = False
         if not model_config.skip_create_weights_in_init:
             self.create_weights()
+        self.force_dynamic_quantization = model_config.force_dynamic_quantization
 
     def _check_configs(self):
         assert self._weights_created
@@ -172,7 +173,9 @@ class CutlassFusedMoE(MoE):
                     | self.quant_config.quant_mode.is_weight_only()
                     | self.quant_config.quant_mode.has_w4a8_mxfp4_fp8()
                     | self.quant_config.quant_mode.has_w4a16_mxfp4()
-                    | self.quant_config.quant_mode.has_w4a8_mxfp4_mxfp8()):
+                    | self.quant_config.quant_mode.has_w4a8_mxfp4_mxfp8()
+                    | self.quant_config.quant_mode.
+                    has_per_token_dynamic_scaling()):
                 raise ValueError(
                     f"unsupported quantization mode: {self.quant_config.quant_mode}"
                 )
@@ -199,7 +202,9 @@ class CutlassFusedMoE(MoE):
     def _get_quant_method(self):
         if self.quant_config is not None and self.quant_config.layer_quant_mode.has_any_quant(
                 exclude_kv_cache=True):
-            if self.quant_config.layer_quant_mode.has_fp8_qdq():
+            if self.quant_config.layer_quant_mode.has_fp8_qdq(
+            ) or self.quant_config.layer_quant_mode.has_per_token_dynamic_scaling(
+            ):
                 return FP8QDQFusedMoEMethod()
             elif self.quant_config.layer_quant_mode.has_fp8_block_scales():
                 return DeepSeekFP8BlockScalesFusedMoEMethod()
@@ -275,8 +280,13 @@ class CutlassFusedMoE(MoE):
         x_col = x.shape[1]
         if self.has_any_quant:
             if self.has_fp8_qdq or self.has_w4a8_mxfp4_fp8:
-                x, _ = torch.ops.tensorrt_llm.static_quantize_e4m3_per_tensor(
-                    x, self.fc31_input_dequant)
+                if self.force_dynamic_quantization:
+                    x, _ = torch.ops.tensorrt_llm.quantize_e4m3_per_tensor(x)
+                else:
+                    x, _ = torch.ops.tensorrt_llm.static_quantize_e4m3_per_tensor(
+                        x, self.fc31_input_dequant)
+            elif self.has_per_token_dynamic_scaling:
+                x, _ = torch.ops.tensorrt_llm.quantize_e4m3_activation(x)
             elif self.has_deepseek_fp8_block_scales:
                 use_deepseek_fp8_block_scale = True
             elif self.has_w4afp8:
